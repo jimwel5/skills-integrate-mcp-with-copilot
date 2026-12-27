@@ -2,7 +2,108 @@ document.addEventListener("DOMContentLoaded", () => {
   const activitiesList = document.getElementById("activities-list");
   const activitySelect = document.getElementById("activity");
   const signupForm = document.getElementById("signup-form");
+  const signupContainer = document.getElementById("signup-container");
   const messageDiv = document.getElementById("message");
+  const adminToggle = document.getElementById("admin-toggle");
+  const adminStatus = document.getElementById("admin-status");
+  const loginModal = document.getElementById("login-modal");
+  const loginClose = document.getElementById("login-close");
+  const loginForm = document.getElementById("login-form");
+  const loginMessage = document.getElementById("login-message");
+  let adminSession = localStorage.getItem("adminSession");
+  let adminUsername = localStorage.getItem("adminUsername");
+
+  function isAdmin() {
+    return Boolean(adminSession);
+  }
+
+  function updateAdminStatus() {
+    if (isAdmin()) {
+      adminStatus.textContent = `${adminUsername} (Logout)`;
+      adminStatus.className = "admin-status";
+      signupContainer.classList.remove("hidden");
+    } else {
+      adminStatus.textContent = "";
+      adminStatus.className = "admin-status hidden";
+      signupContainer.classList.add("hidden");
+    }
+  }
+
+  function openLoginModal() {
+    loginModal.classList.remove("hidden");
+    document.getElementById("username").focus();
+  }
+
+  function closeLoginModal() {
+    loginModal.classList.add("hidden");
+    loginMessage.className = "hidden";
+  }
+
+  adminToggle.addEventListener("click", () => {
+    if (isAdmin()) {
+      logout();
+    } else {
+      openLoginModal();
+    }
+  });
+
+  loginClose.addEventListener("click", closeLoginModal);
+  loginModal.addEventListener("click", (event) => {
+    if (event.target === loginModal) {
+      closeLoginModal();
+    }
+  });
+
+  async function logout() {
+    try {
+      await fetch("/logout", {
+        method: "POST",
+        headers: { "X-Session-Token": adminSession || "" },
+      });
+    } catch (error) {
+      console.error("Error logging out:", error);
+    }
+    adminSession = null;
+    adminUsername = null;
+    localStorage.removeItem("adminSession");
+    localStorage.removeItem("adminUsername");
+    updateAdminStatus();
+    fetchActivities();
+  }
+
+  loginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const username = document.getElementById("username").value;
+    const password = document.getElementById("password").value;
+
+    try {
+      const response = await fetch("/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const result = await response.json();
+
+      if (!response.ok) {
+        loginMessage.textContent = result.detail || "Login failed";
+        loginMessage.className = "error";
+        return;
+      }
+
+      adminSession = result.token;
+      adminUsername = result.username;
+      localStorage.setItem("adminSession", adminSession);
+      localStorage.setItem("adminUsername", adminUsername);
+      loginForm.reset();
+      closeLoginModal();
+      updateAdminStatus();
+      fetchActivities();
+    } catch (error) {
+      loginMessage.textContent = "Unable to connect to the server.";
+      loginMessage.className = "error";
+      console.error("Error logging in:", error);
+    }
+  });
 
   // Function to fetch activities from API
   async function fetchActivities() {
@@ -12,6 +113,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Clear loading message
       activitiesList.innerHTML = "";
+      activitySelect.innerHTML =
+        '<option value="">-- Select an activity --</option>';
 
       // Populate activities list
       Object.entries(activities).forEach(([name, details]) => {
@@ -30,7 +133,9 @@ document.addEventListener("DOMContentLoaded", () => {
                 ${details.participants
                   .map(
                     (email) =>
-                      `<li><span class="participant-email">${email}</span><button class="delete-btn" data-activity="${name}" data-email="${email}">❌</button></li>`
+                      `<li><span class="participant-email">${email}</span>${isAdmin()
+                        ? `<button class="delete-btn" data-activity="${name}" data-email="${email}" aria-label="Unregister ${email}">❌</button>`
+                        : ""}</li>`
                   )
                   .join("")}
               </ul>
@@ -80,6 +185,7 @@ document.addEventListener("DOMContentLoaded", () => {
         )}/unregister?email=${encodeURIComponent(email)}`,
         {
           method: "DELETE",
+          headers: { "X-Session-Token": adminSession || "" },
         }
       );
 
@@ -124,6 +230,7 @@ document.addEventListener("DOMContentLoaded", () => {
         )}/signup?email=${encodeURIComponent(email)}`,
         {
           method: "POST",
+          headers: { "X-Session-Token": adminSession || "" },
         }
       );
 
@@ -156,5 +263,6 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // Initialize app
+  updateAdminStatus();
   fetchActivities();
 });

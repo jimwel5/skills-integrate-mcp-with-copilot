@@ -5,9 +5,14 @@ A super simple FastAPI application that allows students to view and sign up
 for extracurricular activities at Mergington High School.
 """
 
-from fastapi import FastAPI, HTTPException
+import json
+import secrets
+from typing import Optional
+
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 import os
 from pathlib import Path
 
@@ -18,6 +23,18 @@ app = FastAPI(title="Mergington High School API",
 current_dir = Path(__file__).parent
 app.mount("/static", StaticFiles(directory=os.path.join(Path(__file__).parent,
           "static")), name="static")
+
+teachers_file = Path(__file__).parent / "teachers.json"
+with teachers_file.open("r", encoding="utf-8") as file:
+    teacher_data = json.load(file)
+
+teachers = teacher_data if isinstance(teacher_data, dict) else {}
+admin_sessions = {}
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
 
 # In-memory activity database
 activities = {
@@ -88,9 +105,68 @@ def get_activities():
     return activities
 
 
+def validate_admin(
+    x_session_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    username: Optional[str] = Query(default=None),
+    password: Optional[str] = Query(default=None),
+):
+    if x_session_token:
+        if x_session_token in admin_sessions:
+            return admin_sessions[x_session_token]
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+
+    if authorization and authorization.startswith("Basic "):
+        import base64
+
+        try:
+            encoded = authorization.split(" ", 1)[1]
+            decoded = base64.b64decode(encoded).decode("utf-8")
+            basic_username, basic_password = decoded.split(":", 1)
+            username = basic_username
+            password = basic_password
+        except (ValueError, UnicodeDecodeError):
+            raise HTTPException(status_code=401, detail="Invalid authorization header")
+
+    if username and teachers.get(username) == password:
+        return username
+
+    raise HTTPException(status_code=401, detail="Administrator login required")
+
+
+@app.post("/login")
+def login(credentials: LoginRequest):
+    username = credentials.username
+    password = credentials.password
+    if username not in teachers or not secrets.compare_digest(
+        str(teachers[username]), password
+    ):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    token = secrets.token_urlsafe(32)
+    admin_sessions[token] = username
+    return {"token": token, "username": username}
+
+
+@app.post("/logout")
+def logout(x_session_token: Optional[str] = Header(default=None)):
+    if x_session_token:
+        admin_sessions.pop(x_session_token, None)
+    return {"message": "Logged out"}
+
+
 @app.post("/activities/{activity_name}/signup")
-def signup_for_activity(activity_name: str, email: str):
+def signup_for_activity(
+    activity_name: str,
+    email: str,
+    x_session_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    username: Optional[str] = Query(default=None),
+    password: Optional[str] = Query(default=None),
+):
     """Sign up a student for an activity"""
+    validate_admin(x_session_token, authorization, username, password)
+
     # Validate activity exists
     if activity_name not in activities:
         raise HTTPException(status_code=404, detail="Activity not found")
@@ -105,14 +181,26 @@ def signup_for_activity(activity_name: str, email: str):
             detail="Student is already signed up"
         )
 
+    if len(activity["participants"]) >= activity["max_participants"]:
+        raise HTTPException(status_code=400, detail="Activity is full")
+
     # Add student
     activity["participants"].append(email)
     return {"message": f"Signed up {email} for {activity_name}"}
 
 
 @app.delete("/activities/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str):
+def unregister_from_activity(
+    activity_name: str,
+    email: str,
+    x_session_token: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    username: Optional[str] = Query(default=None),
+    password: Optional[str] = Query(default=None),
+):
     """Unregister a student from an activity"""
+    validate_admin(x_session_token, authorization, username, password)
+
     # Validate activity exists
     if activity_name not in activities:
         raise HTTPException(status_code=404, detail="Activity not found")
